@@ -13,7 +13,7 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: FRONTEND_URL
-        value: https://skillhub-frontend2.vercel.app
+        value: https://skillhub-frontend2.vercel.app,https://zeqviro.com,https://www.zeqviro.com
 databases:
   - name: skillhub-db
     plan: free
