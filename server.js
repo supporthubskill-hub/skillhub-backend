@@ -26,8 +26,14 @@ app.set('trust proxy', 1);
 app.use(helmet());
 app.use(cors({
   origin(origin, callback) {
-    const allowed = (process.env.FRONTEND_URL || '').split(',').map((v) => v.trim()).filter(Boolean);
-    if (!origin || allowed.includes(origin)) return callback(null, true);
+    const configured = (process.env.FRONTEND_URL || '').split(',').map((v) => v.trim()).filter(Boolean);
+    const allowed = new Set([
+      ...configured,
+      'https://skillhub-frontend2.vercel.app',
+      'https://zeqviro.com',
+      'https://www.zeqviro.com'
+    ]);
+    if (!origin || allowed.has(origin)) return callback(null, true);
     return callback(new Error('Origin not allowed'));
   }
 }));
