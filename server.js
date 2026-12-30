@@ -270,15 +270,33 @@ function createMailTransport() {
 }
 
 async function sendVerificationMail(email, code) {
+  const subject = 'Tu código de verificación de SkillHub';
+  const text = `Tu código de verificación de SkillHub es ${code}. Expira en 10 minutos. Si no solicitaste este código, ignora este correo.`;
+  const html = `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px"><h2>Verifica tu correo en SkillHub</h2><p>Usa este código para confirmar tu correo:</p><div style="font-size:32px;font-weight:700;letter-spacing:8px;margin:24px 0">${code}</div><p>El código expira en 10 minutos.</p><p style="color:#64748b;font-size:13px">Si no solicitaste este código, puedes ignorar este mensaje.</p></div>`;
+
+  // Prefer Resend when configured; otherwise use the existing SMTP fallback.
+  const resendApiKey = String(process.env.RESEND_API_KEY || '').trim();
+  if (resendApiKey) {
+    const from = String(process.env.RESEND_FROM || process.env.EMAIL_FROM || 'SkillHub <onboarding@resend.dev>').trim();
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${resendApiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ from, to: [email], subject, text, html })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const reason = result.message || result.error || 'Resend rechazó el envío';
+      throw new Error(`No se pudo enviar el correo con Resend: ${reason}`);
+    }
+    return;
+  }
+
   const transporter = createMailTransport();
   const from = process.env.EMAIL_FROM || `SkillHub <${process.env.SMTP_USER}>`;
-  await transporter.sendMail({
-    from,
-    to: email,
-    subject: 'Tu código de verificación de SkillHub',
-    text: `Tu código de verificación de SkillHub es ${code}. Expira en 10 minutos. Si no solicitaste este código, ignora este correo.`,
-    html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px"><h2>Verifica tu correo en SkillHub</h2><p>Usa este código para confirmar tu correo:</p><div style="font-size:32px;font-weight:700;letter-spacing:8px;margin:24px 0">${code}</div><p>El código expira en 10 minutos.</p><p style="color:#64748b;font-size:13px">Si no solicitaste este código, puedes ignorar este mensaje.</p></div>`
-  });
+  await transporter.sendMail({ from, to: email, subject, text, html });
 }
 
 app.get('/api/verification/status', auth, async (req, res, next) => {
