@@ -14,6 +14,10 @@ services:
         generateValue: true
       - key: FRONTEND_URL
         value: https://skillhub-frontend2.vercel.app,https://zeqviro.com,https://www.zeqviro.com
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        value: Zeqviro <verify@zeqviro.com>
 databases:
   - name: skillhub-db
     plan: free
