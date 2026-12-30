@@ -26,8 +26,11 @@ jobs:
           node-version: 20
           cache: npm
 
-      - name: Install dependencies and apply patch chain
-        run: npm ci
+      - name: Install production dependencies
+        run: npm install --omit=dev --ignore-scripts
+
+      - name: Apply generated server patch chain
+        run: npm run postinstall
 
       - name: Syntax checks
         run: npm run check
