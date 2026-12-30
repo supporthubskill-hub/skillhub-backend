@@ -28,34 +28,12 @@ source = replaceOrThrow(
   'password reset table'
 );
 
-const mailNeedle = `async function sendVerificationMail(email, code) {
-  const transporter = createMailTransport();
-  const from = process.env.EMAIL_FROM || \`SkillHub <\${process.env.SMTP_USER}>\`;
-  await transporter.sendMail({
-    from,
-    to: email,
-    subject: 'Tu código de verificación de SkillHub',
-    text: \`Tu código de verificación de SkillHub es \${code}. Expira en 10 minutos. Si no solicitaste este código, ignora este correo.\`,
-    html: \`<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px"><h2>Verifica tu correo en SkillHub</h2><p>Usa este código para confirmar tu correo:</p><div style="font-size:32px;font-weight:700;letter-spacing:8px;margin:24px 0">\${code}</div><p>El código expira en 10 minutos.</p><p style="color:#64748b;font-size:13px">Si no solicitaste este código, puedes ignorar este mensaje.</p></div>\`
-  });
-}`;
+const mailMarker = "\n\napp.get('/api/verification/status'";
+const mailMarkerIndex = source.indexOf(mailMarker);
+if (mailMarkerIndex < 0) throw new Error('Password recovery patch failed: email helper insertion point');
 
-const mailReplacement = mailNeedle + `
-
-async function sendPasswordResetMail(email, code) {
-  const transporter = createMailTransport();
-  const from = process.env.EMAIL_FROM || \`SkillHub <\${process.env.SMTP_USER}>\`;
-  await transporter.sendMail({
-    from,
-    to: email,
-    subject: 'Restablece tu contraseña de SkillHub',
-    text: \`Tu código para restablecer la contraseña de SkillHub es \${code}. Expira en 10 minutos. Si no solicitaste este cambio, ignora este correo.\`,
-    html: \`<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px"><h2>Restablece tu contraseña</h2><p>Usa este código para continuar:</p><div style="font-size:32px;font-weight:700;letter-spacing:8px;margin:24px 0">\${code}</div><p>El código expira en 10 minutos.</p><p style="color:#64748b;font-size:13px">Si no solicitaste este cambio, puedes ignorar este mensaje.</p></div>\`
-  });
-}`;
-
-source = replaceOrThrow(source, mailNeedle, mailReplacement, 'password reset email helper');
-
+const passwordMailHelper = "async function sendPasswordResetMail(email, code) {\n  const subject = 'Restablece tu contraseña de SkillHub';\n  const text = 'Tu código para restablecer la contraseña de SkillHub es ' + code + '. Expira en 10 minutos. Si no solicitaste este cambio, ignora este correo.';\n  const html = '<div style=\"font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px\"><h2>Restablece tu contraseña</h2><p>Usa este código para continuar:</p><div style=\"font-size:32px;font-weight:700;letter-spacing:8px;margin:24px 0\">' + code + '</div><p>El código expira en 10 minutos.</p><p style=\"color:#64748b;font-size:13px\">Si no solicitaste este cambio, puedes ignorar este mensaje.</p></div>';\n\n  const resendApiKey = String(process.env.RESEND_API_KEY || '').trim();\n  if (resendApiKey) {\n    const from = String(process.env.RESEND_FROM || process.env.EMAIL_FROM || 'SkillHub <onboarding@resend.dev>').trim();\n    const response = await fetch('https://api.resend.com/emails', {\n      method: 'POST',\n      headers: { 'Authorization': 'Bearer ' + resendApiKey, 'Content-Type': 'application/json' },\n      body: JSON.stringify({ from, to: [email], subject, text, html })\n    });\n    const result = await response.json().catch(() => ({}));\n    if (!response.ok) {\n      const reason = result.message || result.error || 'Resend rejected the email';\n      throw new Error('Could not send password reset email with Resend: ' + reason);\n    }\n    return;\n  }\n\n  const transporter = createMailTransport();\n  const from = process.env.EMAIL_FROM || ('SkillHub <' + process.env.SMTP_USER + '>');\n  await transporter.sendMail({ from, to: email, subject, text, html });\n}"
+source = source.slice(0, mailMarkerIndex) + passwordMailHelper + source.slice(mailMarkerIndex);
 const loginNeedle = "app.post('/api/auth/login', async (req, res, next) => {";
 const recoveryRoutes = `app.post('/api/auth/password/forgot', verificationLimiter, async (req, res, next) => {
   try {
