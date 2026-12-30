@@ -565,7 +565,7 @@ app.post('/api/bookings', auth, allow('user'), async (req, res, next) => {
       WHERE service_id=$1 AND starts_at=$2 AND available=TRUE RETURNING id`, [services[0].id, scheduledAt]);
     if (!slots[0]) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'Ese horario ya no está disponible' }); }
     const total = Number(services[0].price);
-    const platformFee = Number((total * COMMISSION_RATE).toFixed(2));
+    const platformFee = Number((total * await getCommissionRate()).toFixed(2));
     const providerAmount = Number((total - platformFee).toFixed(2));
     const notes = String(req.body.notes || '').trim().slice(0, 1000);
     const { rows } = await client.query(`INSERT INTO bookings(
@@ -969,6 +969,150 @@ app.patch('/api/admin/users/:id/status', auth, allow('admin'), async (req, res, 
     });
     if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
     res.json(user);
+  } catch (e) { next(e); }
+});
+
+
+async function getCommissionRate() {
+  const { rows } = await pool.query("SELECT value FROM platform_settings WHERE key='commission_rate'");
+  const value = Number(rows[0]?.value ?? COMMISSION_RATE);
+  return Number.isFinite(value) && value >= 0 && value <= 0.30 ? value : COMMISSION_RATE;
+}
+
+app.get('/api/admin/settings', auth, allow('admin'), async (_req, res, next) => {
+  try {
+    const { rows } = await pool.query('SELECT key,value FROM platform_settings');
+    const settings = Object.fromEntries(rows.map(row => [row.key, row.value]));
+    res.json({
+      commissionPercent: Number(settings.commission_rate ?? COMMISSION_RATE) * 100,
+      brandName: settings.brand_name || 'Zeqviro',
+      supportEmail: settings.support_email || '',
+      betaMode: String(settings.beta_mode ?? 'true') === 'true'
+    });
+  } catch (e) { next(e); }
+});
+
+app.patch('/api/admin/settings/commission', auth, allow('admin'), async (req, res, next) => {
+  try {
+    const percent = Number(req.body.percent);
+    if (!Number.isFinite(percent) || percent < 0 || percent > 30) {
+      return res.status(400).json({ error: 'La comisión debe estar entre 0% y 30%.' });
+    }
+    const rate = (percent / 100).toFixed(4);
+    await pool.query(`INSERT INTO platform_settings(key,value,updated_by,updated_at)
+      VALUES('commission_rate',$1,$2,NOW())
+      ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=NOW()`,
+      [rate, req.user.id]);
+    await pool.query(`INSERT INTO admin_actions(admin_id,action,target_type,target_id,reason)
+      VALUES($1,'commission_rate_changed','platform',0,$2)`,
+      [req.user.id, 'Comisión actualizada a ' + percent + '% para nuevas reservas']);
+    res.json({ commissionPercent: percent, message: 'Comisión guardada para nuevas reservas.' });
+  } catch (e) { next(e); }
+});
+
+app.get('/api/admin/notifications/recipients', auth, allow('admin'), async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').trim().slice(0,100);
+    if (q.length < 2) return res.json([]);
+    const pattern = '%' + q + '%';
+    const { rows } = await pool.query(`SELECT id,name,email FROM users
+      WHERE role='user' AND account_status='active' AND (name ILIKE $1 OR email ILIKE $1)
+      ORDER BY name LIMIT 20`, [pattern]);
+    res.json(rows);
+  } catch (e) { next(e); }
+});
+
+app.get('/api/admin/notifications/history', auth, allow('admin'), async (_req, res, next) => {
+  try {
+    const { rows } = await pool.query(`SELECT c.id,c.audience,c.title,c.body,c.recipient_count AS "recipientCount",
+      c.created_at AS "createdAt",u.name AS "targetName",u.email AS "targetEmail"
+      FROM admin_notification_campaigns c
+      LEFT JOIN users u ON u.id=c.target_user_id
+      ORDER BY c.created_at DESC LIMIT 50`);
+    res.json(rows);
+  } catch (e) { next(e); }
+});
+
+app.post('/api/admin/notifications/send', auth, allow('admin'), async (req, res, next) => {
+  try {
+    const audience = String(req.body.audience || '');
+    const title = String(req.body.title || '').trim().slice(0,120);
+    const body = String(req.body.body || '').trim().slice(0,2000);
+    const userId = Number(req.body.userId);
+    if (!['user','all'].includes(audience) || title.length < 2 || body.length < 2 ||
+        (audience === 'user' && !Number.isInteger(userId))) {
+      return res.status(400).json({ error: 'Completa el destinatario, título y mensaje.' });
+    }
+    const result = await withTransaction(async client => {
+      let recipients;
+      if (audience === 'user') {
+        const found = await client.query("SELECT id FROM users WHERE id=$1 AND role='user' AND account_status='active'", [userId]);
+        if (!found.rows[0]) return { missing: true };
+        recipients = found.rows;
+      } else {
+        const found = await client.query("SELECT id FROM users WHERE role='user' AND account_status='active'");
+        recipients = found.rows;
+      }
+      const campaign = await client.query(`INSERT INTO admin_notification_campaigns
+        (admin_id,audience,target_user_id,title,body,recipient_count)
+        VALUES($1,$2,$3,$4,$5,$6) RETURNING id`,
+        [req.user.id,audience,audience === 'user' ? userId : null,title,body,recipients.length]);
+      for (const recipient of recipients) {
+        await client.query(`INSERT INTO user_notifications(user_id,campaign_id,title,body,kind)
+          VALUES($1,$2,$3,$4,'admin')`, [recipient.id,campaign.rows[0].id,title,body]);
+      }
+      return { id: campaign.rows[0].id, recipientCount: recipients.length };
+    });
+    if (result.missing) return res.status(404).json({ error: 'Usuario no encontrado o inactivo.' });
+    res.status(201).json({ ...result, message: 'Notificación enviada.' });
+  } catch (e) { next(e); }
+});
+
+app.get('/api/admin/warnings', auth, allow('admin'), async (_req, res, next) => {
+  try {
+    const { rows } = await pool.query(`SELECT w.id,w.user_id AS "userId",u.name AS "userName",u.email AS "userEmail",
+      w.category,w.message,w.status,w.created_at AS "createdAt",w.resolved_at AS "resolvedAt"
+      FROM user_warnings w JOIN users u ON u.id=w.user_id
+      ORDER BY w.created_at DESC LIMIT 100`);
+    res.json(rows);
+  } catch (e) { next(e); }
+});
+
+app.post('/api/admin/warnings', auth, allow('admin'), async (req, res, next) => {
+  try {
+    const userId = Number(req.body.userId);
+    const category = String(req.body.category || '').trim().slice(0,120);
+    const message = String(req.body.message || '').trim().slice(0,1500);
+    if (!Number.isInteger(userId) || category.length < 2 || message.length < 5) {
+      return res.status(400).json({ error: 'Completa el usuario, motivo y explicación.' });
+    }
+    const result = await withTransaction(async client => {
+      const user = await client.query("SELECT id FROM users WHERE id=$1 AND role='user'", [userId]);
+      if (!user.rows[0]) return null;
+      const warning = await client.query(`INSERT INTO user_warnings(user_id,admin_id,category,message)
+        VALUES($1,$2,$3,$4) RETURNING id,status,created_at AS "createdAt"`,
+        [userId,req.user.id,category,message]);
+      await client.query(`INSERT INTO user_notifications(user_id,title,body,kind)
+        VALUES($1,$2,$3,'warning')`,
+        [userId,'Advertencia de Zeqviro',message]);
+      await client.query(`INSERT INTO admin_actions(admin_id,action,target_type,target_id,reason)
+        VALUES($1,'user_warning_created','user',$2,$3)`, [req.user.id,userId,category]);
+      return warning.rows[0];
+    });
+    if (!result) return res.status(404).json({ error: 'Usuario no encontrado.' });
+    res.status(201).json({ ...result, message: 'Advertencia registrada.' });
+  } catch (e) { next(e); }
+});
+
+app.patch('/api/admin/warnings/:id/resolve', auth, allow('admin'), async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(`UPDATE user_warnings SET status='resolved',resolved_at=NOW()
+      WHERE id=$1 AND status='active' RETURNING id,status,resolved_at AS "resolvedAt"`, [req.params.id]);
+    if (!rows[0]) return res.status(404).json({ error: 'Advertencia no encontrada o ya resuelta.' });
+    await pool.query(`INSERT INTO admin_actions(admin_id,action,target_type,target_id,reason)
+      VALUES($1,'user_warning_resolved','user',$2,'Advertencia marcada como resuelta')`,
+      [req.user.id, req.params.id]);
+    res.json(rows[0]);
   } catch (e) { next(e); }
 });
 
