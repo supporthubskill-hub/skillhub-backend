@@ -47,7 +47,7 @@ const passwordResetMailHelper = [
   '  await transporter.sendMail({ from, to: email, subject, text, html });',
   '}',
   ''
-].join('\\n');
+].join(String.fromCharCode(10));
 
 source = replaceOrThrow(source, mailAnchor, passwordResetMailHelper + mailAnchor, 'password reset email helper');
 
